@@ -1,0 +1,74 @@
+#!/bin/bash
+
+# --- CONFIG ---
+GAME_MODS_PATH="/home/aditya/.var/app/com.usebottles.bottles/data/bottles/bottles/game-env/drive_c/Games/RimWorld/RimWorld/RimWorld/Mods"
+WORKSHOP_BASE="$HOME/.local/share/Steam/steamapps/workshop/content/294100"
+STEAMCMD_BIN="/usr/bin/steamcmd"
+
+B="\e[1;34m"; G="\e[1;32m"; C="\e[1;36m"; W="\e[0m"; BOLD="\e[1m"; R="\e[31m"; Y="\e[1;33m"
+
+INPUT=$1
+[[ -z "$INPUT" ]] && echo -e "${B}Usage:${W} rimget <URL_OR_ID>" && exit 1
+
+# 1. SCRAPE
+echo -ne "${B}::${W} Synchronizing mod databases... "
+HTML=$(curl -sL -A "Mozilla/5.0" "$INPUT")
+MOD_IDS=$(echo "$HTML" | grep -oP "SubscribeCollectionItem\(\s*'\K\d+" | sort -u)
+[[ -z "$MOD_IDS" ]] && MOD_IDS=$(echo "$INPUT" | grep -oP 'id=\K\d+' || echo "$INPUT")
+
+COUNT=$(echo "$MOD_IDS" | wc -w)
+echo -e "${G}done${W}"
+echo -e "${B}::${W} Found ${BOLD}$COUNT${W} items to process."
+
+# 2. DOWNLOAD
+echo -e "${B}::${W} Starting SteamCMD session..."
+CMD_ARGS="+login anonymous +app_info_print 294100"
+for ID in $MOD_IDS; do
+    # Only download if it's not already in the Game Mods folder
+    if [ ! -d "$GAME_MODS_PATH/$ID" ]; then
+        CMD_ARGS="$CMD_ARGS +workshop_download_item 294100 $ID"
+    fi
+done
+CMD_ARGS="$CMD_ARGS +quit"
+
+# Check if there is actually anything to download
+if [[ "$CMD_ARGS" == *"+workshop_download_item"* ]]; then
+    i=0
+    # Count how many we are actually downloading for the progress bar
+    DL_TOTAL=$(echo "$CMD_ARGS" | grep -o "workshop_download_item" | wc -l)
+    
+    $STEAMCMD_BIN $CMD_ARGS | while read -r line; do
+        if echo "$line" | grep -q "Success. Downloaded"; then
+            ((i++))
+            PERCENT=$(( i * 100 / DL_TOTAL ))
+            printf "\r${B}(%2d/%d)${W} Downloading... [${G}%-20s${W}] %d%%" "$i" "$DL_TOTAL" "$(printf '#%.0s' $(seq 1 $((PERCENT / 5))))" "$PERCENT"
+        fi
+    done
+    echo -e "\n"
+else
+    echo -e "${G}::${W} All items already present in Game Mods folder."
+fi
+
+# 3. THE MOVE (Replacing Symlinks with real files)
+echo -e "${B}::${W} Moving mods to Game folder..."
+for ID in $MOD_IDS; do
+    SOURCE="$WORKSHOP_BASE/$ID"
+    TARGET="$GAME_MODS_PATH/$ID"
+
+    if [ -d "$SOURCE" ]; then
+        mkdir -p "$GAME_MODS_PATH"
+        
+        # If a symlink exists from the old version of the script, remove it first
+        [ -L "$TARGET" ] && rm "$TARGET"
+        
+        # Move the real folder
+        # If it already exists as a folder, we overwrite it with the fresh download
+        rm -rf "$TARGET"
+        mv "$SOURCE" "$TARGET"
+        
+        MOD_NAME=$(grep -oP '<name>\K[^<]+' "$TARGET/About/About.xml" 2>/dev/null | head -n 1 | cut -c1-45)
+        printf "  ${G}✓${W} %-55s\n" "${MOD_NAME:-$ID}"
+    fi
+done
+
+echo -e "\n${G}Success:${W} Mods moved to Game folder. Ready for RimSort.\n"
